@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PaySys Pro | Integrated Financial Suite</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+
+    <!-- Firebase Compatibility SDKs -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+        body { font-family: 'Plus Jakarta Sans', sans-serif; -webkit-font-smoothing: antialiased; }
+        
+        .report-header-print { display: none; }
+        .is-exporting-pdf .no-print { display: none !important; }
+        .is-exporting-pdf .report-header-print { 
+            display: block !important; 
+            margin-bottom: 24px !important; 
+            text-align: center !important;
+            border-bottom: 3px solid #4f46e5 !important;
+            padding-bottom: 12px !important;
+            color: #1e293b !important;
+        }
+
+        @media print {
+            .no-print { display: none !important; }
+            body { background: white !important; }
+            .print-container { width: 100% !important; margin: 0 !important; padding: 0 !important; }
+            .card-shadow { box-shadow: none !important; border: 1px solid #e2e8f0 !important; border-radius: 0 !important; }
+            table { width: 100% !important; border-collapse: collapse !important; }
+            th, td { border: 1px solid #e2e8f0 !important; padding: 8px !important; color: black !important; font-size: 10pt !important; }
+            .report-header-print { display: block !important; margin-bottom: 24px !important; text-align: center !important; border-bottom: 3px solid #4f46e5 !important; padding-bottom: 12px !important; }
+        }
+
+        .custom-scrollbar::-webkit-scrollbar { width: 5px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #cbd5e1; }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+        .animate-spin-slow { animation: spin 3s linear infinite; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 selection:bg-indigo-100 selection:text-indigo-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        // --- Firebase Configuration ---
+        const firebaseConfig = {
+            apiKey: "AIzaSyACTCKI0smg10N9emhUE5dtyAcnxiuCRNI",
+            authDomain: "payment-system-ae121.firebaseapp.com",
+            projectId: "payment-system-ae121",
+            storageBucket: "payment-system-ae121.firebasestorage.app",
+            messagingSenderId: "898280482973",
+            appId: "1:898280482973:web:bc09fea7d689085a68cc74"
+        };
+
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+        const appId = 'payment-system-ae121';
+
+        // --- Constants ---
+        const CURRENCY = "د.إ";
+        const CHQ_TYPES = ["Standard", "Post Dated", "Security", "Cancelled"];
+        const DEFAULT_CATS = {
+            banks: ["Emirates NBD", "FAB", "ADCB", "DIB", "Mashreq", "ADIB", "Wio Bank"],
+            requesters: ["Management", "Office", "Staff", "Operations", "Third Party"],
+            purposes: ["Petty Cash Top-up", "Rent", "Utility Bills", "Salary", "Maintenance", "Vendor Payment"],
+            cardTypes: ["Business Expense", "Travel", "Subscriptions", "Emergency", "Others"],
+            otherTypes: ["Internal Transfer", "Cheque Payment", "Online Payment", "Government Fee", "Refund"]
+        };
+
+        const INITIAL_FILTERS = {
+            pcFrom: '', pcTo: '', pcType: 'All', pcRequester: 'All', pcSearch: '',
+            chqFrom: '', chqTo: '', chqBank: 'All Banks', chqType: 'All', chqPurpose: 'All Purposes', chqSearch: '',
+            cardFrom: '', cardTo: '', cardBank: 'All Banks', cardType: 'All Types', cardSearch: '',
+            otFrom: '', otTo: '', otBank: 'All Banks', otType: 'All Types', otSearch: ''
+        };
+
+        // --- Helpers ---
+        const formatDateDisplay = (dateStr) => {
+            if (!dateStr) return '';
+            const parts = dateStr.split('-');
+            return parts.length === 3 ? `${parts[2]}-${parts[1]}-${parts[0]}` : dateStr;
+        };
+
+        const formatFullTimestamp = (date) => {
+            if (!date) return 'Connecting...';
+            const d = new Date(date);
+            const pad = (n) => n.toString().padStart(2, '0');
+            return `${pad(d.getDate())}-${pad(d.getMonth()+1)}-${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        };
+
+        const getCurrentTime = () => {
+            const now = new Date();
+            return now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+        };
+
+        // --- UI Components ---
+        const Icon = ({ name, size = 18, className = "" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (iconRef.current && window.lucide) {
+                    const iconKebab = name.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
+                    iconRef.current.setAttribute('data-lucide', iconKebab);
+                    window.lucide.createIcons();
+                }
+            }, [name]);
+            return <i ref={iconRef} className={`inline-flex items-center justify-center ${className}`} style={{width: size, height: size}}></i>;
+        };
+
+        const Card = ({ children, className = "", id, style }) => (
+            <div id={id} style={style} className={`bg-white rounded-3xl shadow-sm border border-slate-200/60 overflow-hidden card-shadow ${className}`}>
+                {children}
+            </div>
+        );
+
+        const Input = ({ label, icon, ...props }) => (
+            <div className="flex flex-col space-y-1.5 w-full">
+                {label && <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider ml-1">{label}</label>}
+                <div className="relative group">
+                    {icon && (
+                        <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-indigo-500 transition-colors flex items-center justify-center">
+                            {icon === 'AED' ? <span className="text-[11px] font-black leading-none">{CURRENCY}</span> : <Icon name={icon} size={16} />}
+                        </div>
+                    )}
+                    <input {...props} className={`w-full ${icon ? 'pl-11' : 'px-4'} py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all text-sm font-semibold text-slate-700 placeholder:text-slate-400`} />
+                </div>
+            </div>
+        );
+
+        const Select = ({ label, options, icon, onAddClick, ...props }) => (
+            <div className="flex flex-col space-y-1.5 w-full relative">
+                <div className="flex justify-between items-center px-1">
+                    {label && <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">{label}</label>}
+                    {onAddClick && (
+                        <button type="button" onClick={onAddClick} className="text-[10px] font-black text-indigo-600 hover:text-indigo-800 uppercase tracking-tighter flex items-center gap-1 transition-all">
+                            <Icon name="Plus" size={10}/> Add New
+                        </button>
+                    )}
+                </div>
+                <div className="relative group">
+                    {icon && <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-indigo-500 transition-colors"><Icon name={icon} size={16} /></div>}
+                    <select {...props} className={`w-full ${icon ? 'pl-11' : 'px-4'} py-3 bg-slate-50 border border-slate-200 rounded-2xl focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500 outline-none transition-all text-sm font-semibold text-slate-700 appearance-none cursor-pointer`}>
+                        {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                    </select>
+                    <div className="absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400"><Icon name="ChevronDown" size={14} /></div>
+                </div>
+            </div>
+        );
+
+        const CategoryCard = ({ title, catKey, items = [], onAdd, onDelete }) => {
+            const [inputValue, setInputValue] = useState("");
+            const [isAdding, setIsAdding] = useState(false);
+            const handleAdd = () => { if (inputValue.trim()) { onAdd(catKey, inputValue.trim()); setInputValue(""); setIsAdding(false); } };
+            return (
+                <div className="bg-white rounded-3xl p-5 flex flex-col h-full border border-slate-100 shadow-sm">
+                    <div className="flex justify-between items-center mb-3 border-b pb-2">
+                        <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest">{title}</span>
+                        <button onClick={() => setIsAdding(!isAdding)} className={`transition-all p-1 rounded-lg hover:bg-slate-50 ${isAdding ? 'text-rose-500 rotate-45' : 'text-indigo-600'}`}><Icon name="Plus" size={16}/></button>
+                    </div>
+                    {isAdding && (
+                        <div className="mb-4 flex gap-2 animate-in slide-in-from-top-2 duration-300">
+                            <input autoFocus type="text" value={inputValue} onChange={(e) => setInputValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && handleAdd()} placeholder={`Add...`} className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold outline-none focus:border-indigo-500" />
+                            <button onClick={handleAdd} className="bg-indigo-600 text-white p-2 rounded-xl"><Icon name="Check" size={14}/></button>
+                        </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5 overflow-y-auto custom-scrollbar pr-1 max-h-40">
+                        {items.map((v, i) => (
+                            <div key={`${catKey}-${i}`} className="group bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200/50 text-[10px] font-bold text-slate-600 flex items-center gap-2 hover:bg-white hover:border-indigo-200 transition-all">
+                                <span>{v}</span>
+                                <button onClick={() => onDelete(catKey, i)} className="text-slate-400 hover:text-rose-600 transition-colors p-0.5"><Icon name="X" size={10}/></button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        const App = () => {
+            const [user, setUser] = useState(null);
+            const [isInitialLoading, setIsInitialLoading] = useState(true);
+            const [authForm, setAuthForm] = useState({ email: '', password: '' });
+            const [authError, setAuthError] = useState(null);
+            const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+
+            const [activeTab, setActiveTab] = useState('dashboard');
+            const [editingId, setEditingId] = useState(null);
+            const [lastSync, setLastSync] = useState(null);
+            const [cats, setCats] = useState(DEFAULT_CATS);
+            
+            const [pettyCash, setPettyCash] = useState([]);
+            const [cheques, setCheques] = useState([]);
+            const [cardLedger, setCardLedger] = useState([]);
+            const [otherTx, setOtherTx] = useState([]);
+            
+            const [isSidebarOpen, setSidebarOpen] = useState(false);
+            const [filters, setFilters] = useState(INITIAL_FILTERS);
+            const [deleteTarget, setDeleteTarget] = useState(null);
+
+            // Add Category Modal State
+            const [addCatTarget, setAddCatTarget] = useState(null); 
+            const [newCatValue, setNewCatValue] = useState("");
+
+            // --- HELPER FUNCTIONS ---
+            const addCat = async (key, val) => { 
+                if (!user || !val.trim()) return; 
+                const updated = { ...cats, [key]: [...cats[key], val.trim()] }; 
+                await db.doc(`/artifacts/${appId}/public/data/settings/general`).set({ categories: updated }, { merge: true }); 
+            };
+
+            const delCat = async (key, idx) => { 
+                if (!user) return; 
+                const list = [...cats[key]]; 
+                list.splice(idx, 1); 
+                const updated = { ...cats, [key]: list }; 
+                await db.doc(`/artifacts/${appId}/public/data/settings/general`).set({ categories: updated }, { merge: true }); 
+            };
+
+            const resetFilters = (pfx) => {
+                const updated = { ...filters };
+                Object.keys(INITIAL_FILTERS).filter(k => k.startsWith(pfx)).forEach(k => updated[k] = INITIAL_FILTERS[k]);
+                setFilters(updated);
+            };
+
+            const commitAddCat = async () => {
+                if (!newCatValue.trim()) return;
+                await addCat(addCatTarget.key, newCatValue.trim());
+                
+                const val = newCatValue.trim();
+                if (addCatTarget.key === 'banks') {
+                    if (activeTab === 'cheques') setChqFormInput(p => ({ ...p, bank: val }));
+                    else if (activeTab === 'card-tx') setCardFormInput(p => ({ ...p, bank: val }));
+                    else if (activeTab === 'other-tx') setOtFormInput(p => ({ ...p, bank: val }));
+                } else if (addCatTarget.key === 'requesters') { setPcFormInput(p => ({ ...p, requester: val })); }
+                else if (addCatTarget.key === 'purposes') { setChqFormInput(p => ({ ...p, purpose: val })); }
+                else if (addCatTarget.key === 'cardTypes') { setCardFormInput(p => ({ ...p, type: val })); }
+                else if (addCatTarget.key === 'otherTypes') { setOtFormInput(p => ({ ...p, type: val })); }
+
+                setAddCatTarget(null);
+                setNewCatValue("");
+            };
+
+            // Form Logic
+            const getInitialPC = () => ({ date: new Date().toISOString().split('T')[0], time: getCurrentTime(), requester: cats.requesters[0] || '', receiver: '', amount: '', note: '', type: 'Paid' });
+            const getInitialChq = () => ({ date: new Date().toISOString().split('T')[0], time: getCurrentTime(), bank: cats.banks[0] || '', chqNo: '', chqDate: new Date().toISOString().split('T')[0], beneficiary: '', amount: '', type: "Standard", purpose: cats.purposes[0] || '', description: '' });
+            const getInitialCard = () => ({ date: new Date().toISOString().split('T')[0], time: getCurrentTime(), bank: cats.banks[0] || '', type: cats.cardTypes[0] || '', description: '', amount: '' });
+            const getInitialOt = () => ({ date: new Date().toISOString().split('T')[0], time: getCurrentTime(), bank: cats.banks[0] || '', type: cats.otherTypes[0] || '', beneficiary: '', chqNo: '', description: '', amount: '' });
+
+            const [pcFormInput, setPcFormInput] = useState(getInitialPC());
+            const [chqFormInput, setChqFormInput] = useState(getInitialChq());
+            const [cardFormInput, setCardFormInput] = useState(getInitialCard());
+            const [otFormInput, setOtFormInput] = useState(getInitialOt());
+
+            // Authentication Handler
+            useEffect(() => {
+                const unsubscribe = auth.onAuthStateChanged(u => {
+                    setUser(u);
+                    setIsInitialLoading(false);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            const handleLogin = async (e) => {
+                e.preventDefault();
+                setIsSubmittingAuth(true);
+                setAuthError(null);
+                try {
+                    await auth.signInWithEmailAndPassword(authForm.email, authForm.password);
+                } catch (err) {
+                    setAuthError("Unauthorized access. Pre-registration required.");
+                } finally { setIsSubmittingAuth(false); }
+            };
+
+            const handleSignOut = () => auth.signOut();
+
+            // Cloud Data Sync
+            useEffect(() => {
+                if (!user) return;
+                const setupListener = (collectionName, setter) => {
+                    const path = `/artifacts/${appId}/public/data/${collectionName}`;
+                    return db.collection(path).onSnapshot((snapshot) => {
+                        const data = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+                        setter(data);
+                        setLastSync(new Date());
+                    }, (err) => console.error(`Sync error [${collectionName}]: ${err.message}`));
+                };
+                const settingsPath = `/artifacts/${appId}/public/data/settings/general`;
+                const unsubSettings = db.doc(settingsPath).onSnapshot((snapshot) => {
+                    if (snapshot.exists) setCats(snapshot.data().categories || DEFAULT_CATS);
+                    else if (user) db.doc(settingsPath).set({ categories: DEFAULT_CATS });
+                });
+                const unsubs = [setupListener('pettyCash', setPettyCash), setupListener('cheques', setCheques), setupListener('cardLedger', setCardLedger), setupListener('otherTx', setOtherTx), unsubSettings];
+                return () => unsubs.forEach(u => typeof u === 'function' && u());
+            }, [user]);
+
+            // Metrics
+            const metrics = useMemo(() => {
+                const pcIn = pettyCash.filter(x => x.type === 'Received').reduce((s, i) => s + Number(i.amount || 0), 0);
+                const pcOut = pettyCash.filter(x => x.type === 'Paid').reduce((s, i) => s + Number(i.amount || 0), 0);
+                const vault = pcIn - pcOut;
+                const now = new Date();
+                const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+                const weekLimit = today + (7 * 24 * 60 * 60 * 1000);
+                const alerts = cheques.filter(c => {
+                    const t = (c.type || "").toLowerCase().replace(/\s/g, '');
+                    return t === "postdated" && c.chqDate && (new Date(c.chqDate).getTime() >= today && new Date(c.chqDate).getTime() <= weekLimit);
+                }).sort((a,b) => new Date(a.chqDate) - new Date(b.chqDate));
+                return { vault, chq: cheques.reduce((s, i) => s + Number(i.amount || 0), 0), card: cardLedger.reduce((s, i) => s + Number(i.amount || 0), 0), other: otherTx.reduce((s, i) => s + Number(i.amount || 0), 0), upcoming: alerts };
+            }, [pettyCash, cheques, cardLedger, otherTx]);
+
+            // Reconciliation metadata
+            const pcReconciliation = useMemo(() => {
+                if (pettyCash.length === 0) return { cyclePaid: 0, itemCount: 0 };
+                const sortedPC = [...pettyCash].sort((a,b) => {
+                    const dtA = `${a.date} ${a.time || '00:00'}`;
+                    const dtB = `${b.date} ${b.time || '00:00'}`;
+                    return dtB.localeCompare(dtA) || (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0);
+                });
+                const lastTopUpIndex = sortedPC.findIndex(item => item.type === 'Received');
+                const expensesToReconcile = lastTopUpIndex === -1 ? sortedPC.filter(i => i.type === 'Paid') : sortedPC.slice(0, lastTopUpIndex).filter(i => i.type === 'Paid');
+                return { cyclePaid: expensesToReconcile.reduce((s, i) => s + Number(i.amount || 0), 0), itemCount: expensesToReconcile.length };
+            }, [pettyCash]);
+
+            // --- STRICT UNIFIED CHRONOLOGICAL ORDERING & FILTERING ---
+            const processedData = useMemo(() => {
+                const chronologicalSort = (arr) => [...arr].sort((a,b) => {
+                    const dtA = `${a.date} ${a.time || '00:00'}`;
+                    const dtB = `${b.date} ${b.time || '00:00'}`;
+                    if (dtA !== dtB) return dtA.localeCompare(dtB);
+                    return (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0);
+                });
+
+                // 1. PETTY CASH (Pre-calculate balances on full list, then filter)
+                const pcFullSorted = chronologicalSort(pettyCash);
+                let cumulativeBal = 0;
+                const pcWithBalances = pcFullSorted.map(item => {
+                    cumulativeBal = (item.type === 'Received') ? cumulativeBal + Number(item.amount) : cumulativeBal - Number(item.amount);
+                    return { ...item, runningBalance: cumulativeBal };
+                });
+                const pcFiltered = pcWithBalances.filter(i => {
+                    const dMatch = (!filters.pcFrom || i.date >= filters.pcFrom) && (!filters.pcTo || i.date <= filters.pcTo);
+                    const tMatch = filters.pcType === 'All' || i.type === filters.pcType;
+                    const rMatch = filters.pcRequester === 'All' || i.requester === filters.pcRequester;
+                    const sMatch = !filters.pcSearch || JSON.stringify(i).toLowerCase().includes(filters.pcSearch.toLowerCase());
+                    return dMatch && tMatch && rMatch && sMatch;
+                });
+
+                // 2. CHEQUES (Filter by Maturity Date Range)
+                const chqFiltered = chronologicalSort(cheques).filter(i => {
+                    const dMatch = (!filters.chqFrom || i.chqDate >= filters.chqFrom) && (!filters.chqTo || i.chqDate <= filters.chqTo);
+                    const bMatch = filters.chqBank === 'All Banks' || i.bank === filters.chqBank;
+                    const tMatch = filters.chqType === 'All' || i.type === filters.chqType;
+                    const pMatch = filters.chqPurpose === 'All Purposes' || i.purpose === filters.chqPurpose;
+                    const sMatch = !filters.chqSearch || JSON.stringify(i).toLowerCase().includes(filters.chqSearch.toLowerCase());
+                    return dMatch && bMatch && tMatch && pMatch && sMatch;
+                });
+
+                // 3. CARD & OTHER (Standard Date Filters)
+                const cardFiltered = chronologicalSort(cardLedger).filter(i => {
+                    const dMatch = (!filters.cardFrom || i.date >= filters.cardFrom) && (!filters.cardTo || i.date <= filters.cardTo);
+                    const bMatch = filters.cardBank === 'All Banks' || i.bank === filters.cardBank;
+                    const tMatch = filters.cardType === 'All Types' || i.type === filters.cardType;
+                    const sMatch = !filters.cardSearch || JSON.stringify(i).toLowerCase().includes(filters.cardSearch.toLowerCase());
+                    return dMatch && bMatch && tMatch && sMatch;
+                });
+
+                const otFiltered = chronologicalSort(otherTx).filter(i => {
+                    const dMatch = (!filters.otFrom || i.date >= filters.otFrom) && (!filters.otTo || i.date <= filters.otTo);
+                    const bMatch = filters.otBank === 'All Banks' || i.bank === filters.otBank;
+                    const tMatch = filters.otType === 'All Types' || i.type === filters.otType;
+                    const sMatch = !filters.otSearch || JSON.stringify(i).toLowerCase().includes(filters.otSearch.toLowerCase());
+                    return dMatch && bMatch && tMatch && sMatch;
+                });
+
+                return { pc: pcFiltered, chq: chqFiltered, card: cardFiltered, ot: otFiltered };
+            }, [pettyCash, cheques, cardLedger, otherTx, filters]);
+
+            // Database Handlers
+            const handleSave = async (col, input, setter, init) => {
+                if (!user) return;
+                const path = `/artifacts/${appId}/public/data/${col}`;
+                let finalAmount = Number(input.amount || 0);
+                let finalNote = input.note ?? "";
+                let reconData = null;
+
+                // Sanitizing the input to prevent "undefined" values being sent to Firebase
+                const { id, createdAt, updatedAt, runningBalance, reconciliation, ...cleanPayload } = input;
+                Object.keys(cleanPayload).forEach(key => {
+                    if (cleanPayload[key] === undefined) cleanPayload[key] = "";
+                });
+
+                // AUTO RECONCILIATION
+                if (col === 'pettyCash' && input.type === 'Received' && !editingId) {
+                    const carryForward = metrics.vault;
+                    if (carryForward > 0) {
+                        // 1. Close current statement
+                        await db.collection(path).add({
+                            date: input.date, time: input.time,
+                            requester: "SYSTEM RECONCILIATION", receiver: "PREVIOUS CYCLE CLOSURE",
+                            amount: carryForward, type: "Paid",
+                            note: `SYSTEM RECONCILIATION | PREVIOUS CYCLE CLOSURE. Transferring ${CURRENCY} ${carryForward.toLocaleString()} to new injection.`,
+                            createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                        });
+                        reconData = { newCash: Number(input.amount), carryOver: carryForward };
+                        finalAmount += carryForward;
+                        finalNote = `NEW INJECTION: ${Number(input.amount).toLocaleString()} | CARRIED OVER: ${carryForward.toLocaleString()} | Total: ${finalAmount.toLocaleString()}${input.note ? ' | ' + input.note : ''}`;
+                    }
+                }
+
+                const payload = { ...cleanPayload, amount: finalAmount, note: finalNote };
+                if (reconData) payload.reconciliation = reconData;
+
+                try {
+                    if (editingId) {
+                        await db.collection(path).doc(editingId).update({ ...payload, updatedAt: firebase.firestore.FieldValue.serverTimestamp() });
+                        setEditingId(null);
+                    } else {
+                        await db.collection(path).add({ ...payload, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
+                    }
+                    setter(init);
+                } catch (e) { console.error("Database Write Error:", e); }
+            };
+
+            const confirmDelete = async () => {
+                if (!user || !deleteTarget) return;
+                const mapping = { pc: 'pettyCash', chq: 'cheques', cardLedger: 'cardLedger', ot: 'otherTx' };
+                try {
+                    await db.collection(`/artifacts/${appId}/public/data/${mapping[deleteTarget.col]}`).doc(deleteTarget.id).delete();
+                    setDeleteTarget(null);
+                } catch (e) { console.error("Database Delete Error:", e); }
+            };
+
+            const exportCSV = (data, name) => {
+                if (!data || data.length === 0) return;
+                const excludeKeys = ['id', 'runningBalance', 'createdAt', 'updatedAt', 'reconciliation'];
+                const keys = Object.keys(data[0]).filter(k => !excludeKeys.includes(k));
+                let csv = keys.join(',') + (name === 'PettyCash' ? ',REMAINING BALANCE' : '') + '\n';
+                data.forEach(row => {
+                    const line = keys.map(k => { let v = row[k] ?? ""; if (k === 'date' || k === 'chqDate') v = formatDateDisplay(v); return `"${String(v).replace(/"/g, '""')}"`; });
+                    if (name === 'PettyCash') line.push(`"${row.runningBalance}"`);
+                    csv += line.join(',') + '\n';
+                });
+                const link = document.createElement("a");
+                link.setAttribute("href", URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })));
+                link.setAttribute("download", `${name}_Report_${new Date().toISOString().split('T')[0]}.csv`);
+                link.click();
+            };
+
+            const exportPDF = (id, name) => {
+                const el = document.getElementById(id);
+                el.classList.add('is-exporting-pdf');
+                const opt = { margin: 10, filename: `${name}_Report.pdf`, html2canvas: { scale: 2 }, jsPDF: { format: 'a4', orientation: 'landscape' } };
+                html2pdf().set(opt).from(el).toPdf().get('pdf').then(() => el.classList.remove('is-exporting-pdf')).save();
+            };
+
+            if (isInitialLoading) return <div className="h-screen w-full flex items-center justify-center bg-slate-50"><div className="bg-indigo-600 p-8 rounded-[3rem] animate-spin-slow text-white"><Icon name="ShieldCheck" size={48} /></div></div>;
+
+            if (!user) return (
+                <div className="min-h-screen w-full flex items-center justify-center bg-slate-50 p-6">
+                    <Card className="max-w-md w-full p-10 shadow-2xl">
+                        <div className="flex flex-col items-center text-center mb-10">
+                            <div className="bg-indigo-600 p-4 rounded-3xl shadow-xl text-white mb-6"><Icon name="ShieldCheck" size={42} /></div>
+                            <h1 className="text-3xl font-black text-slate-900 uppercase tracking-widest leading-none">PaySys Pro</h1>
+                            <p className="text-slate-400 text-xs font-black uppercase mt-3 tracking-widest italic">Authorized Registry Access</p>
+                        </div>
+                        <form onSubmit={handleLogin} className="space-y-5">
+                            <Input label="Registered Email" type="email" icon="Mail" placeholder="name@company.com" required value={authForm.email} onChange={e => setAuthForm({...authForm, email: e.target.value})} />
+                            <Input label="Password" type="password" icon="Lock" placeholder="••••••••" required value={authForm.password} onChange={e => setAuthForm({...authForm, password: e.target.value})} />
+                            {authError && <div className="p-4 bg-rose-50 text-rose-600 text-[10px] font-black uppercase rounded-xl border border-rose-100 text-center leading-relaxed">{authError}</div>}
+                            <button type="submit" disabled={isSubmittingAuth} className="w-full bg-indigo-600 hover:bg-indigo-700 text-white py-4 rounded-2xl font-black text-sm uppercase shadow-xl disabled:opacity-50 transition-all">Sign In</button>
+                        </form>
+                    </Card>
+                </div>
+            );
+
+            return (
+                <div className="flex flex-col lg:flex-row h-screen bg-slate-50 relative overflow-hidden">
+                    
+                    {/* Add Category Modal Overlay */}
+                    {addCatTarget && (
+                        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md z-[300] flex items-center justify-center p-6 animate-in zoom-in-95 duration-200">
+                            <Card className="max-w-sm w-full p-8 shadow-2xl">
+                                <h3 className="text-sm font-black text-slate-900 uppercase tracking-widest mb-4">Add New {addCatTarget.label}</h3>
+                                <div className="space-y-4">
+                                    <Input autoFocus label={`New Name`} placeholder="Enter value..." value={newCatValue} onChange={e => setNewCatValue(e.target.value)} onKeyDown={e => e.key === 'Enter' && commitAddCat()} />
+                                    <div className="flex gap-2">
+                                        <button onClick={() => setAddCatTarget(null)} className="flex-1 px-4 py-3 bg-slate-100 text-slate-500 rounded-2xl font-black text-[10px] uppercase tracking-widest">Cancel</button>
+                                        <button onClick={commitAddCat} className="flex-1 px-4 py-3 bg-indigo-600 text-white rounded-2xl font-black text-[10px] uppercase tracking-widest shadow-xl shadow-indigo-100">Add Option</button>
+                                    </div>
+                                </div>
+                            </Card>
+                        </div>
+                    )}
+
+                    {deleteTarget && (
+                        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-md z-[200] flex items-center justify-center p-6 animate-in fade-in duration-300">
+                            <Card className="max-w-md w-full p-8 shadow-2xl text-center">
+                                <Icon name="Trash2" size={48} className="text-rose-500 mb-6 mx-auto" />
+                                <h3 className="text-xl font-black mb-2 uppercase">Confirm Delete</h3>
+                                <p className="text-slate-500 text-sm mb-8">Permanently remove from cloud registry?</p>
+                                <div className="flex gap-3">
+                                    <button onClick={() => setDeleteTarget(null)} className="flex-1 px-6 py-3.5 bg-slate-100 text-slate-600 rounded-2xl font-black text-xs uppercase tracking-widest">Cancel</button>
+                                    <button onClick={confirmDelete} className="flex-1 px-6 py-3.5 bg-rose-600 text-white rounded-2xl font-black text-xs uppercase shadow-xl hover:bg-rose-700 transition-all">Yes, Delete</button>
+                                </div>
+                            </Card>
+                        </div>
+                    )}
+
+                    <aside className={`fixed inset-y-0 left-0 w-72 bg-white border-r border-slate-200/60 p-6 z-[100] transform transition-transform duration-300 lg:relative lg:translate-x-0 ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full'} flex flex-col shadow-2xl lg:shadow-none`}>
+                        <div className="flex items-center justify-between mb-10 px-2">
+                            <div className="flex items-center space-x-3 text-indigo-600">
+                                <div className="bg-indigo-600 p-2.5 rounded-2xl text-white shadow-xl transition-transform hover:scale-110"><Icon name="ShieldCheck" size={24} /></div>
+                                <span className="font-black text-xl text-slate-900 uppercase tracking-widest leading-none">PaySys Pro</span>
+                            </div>
+                            <button onClick={() => setSidebarOpen(false)} className="lg:hidden p-2 text-slate-400 hover:text-slate-900"><Icon name="X" /></button>
+                        </div>
+                        
+                        <nav className="space-y-1.5 flex-1 overflow-y-auto custom-scrollbar pr-2">
+                            {[
+                                { id: 'dashboard', label: 'Overview', icon: 'LayoutDashboard' },
+                                { id: 'petty-cash', label: 'Petty Cash', icon: 'Wallet' },
+                                { id: 'cheques', label: 'Cheque Book', icon: 'Banknote' },
+                                { id: 'card-tx', label: 'Card Ledger', icon: 'CreditCard' },
+                                { id: 'other-tx', label: 'Other Flows', icon: 'ArrowRightLeft' },
+                            ].map(item => (
+                                <button key={item.id} onClick={() => { setActiveTab(item.id); setSidebarOpen(false); setEditingId(null); }} className={`w-full flex items-center space-x-3 px-5 py-4 rounded-2xl text-[13px] font-bold transition-all ${activeTab === item.id ? 'bg-indigo-600 text-white shadow-xl shadow-indigo-100' : 'text-slate-500 hover:bg-slate-50'}`}>
+                                    <Icon name={item.icon} size={18} />
+                                    <span>{item.label}</span>
+                                </button>
+                            ))}
+                        </nav>
+
+                        <div className="mt-auto pt-6 border-t border-slate-100 flex flex-col gap-3">
+                            <p className="text-[11px] font-black text-slate-900 truncate uppercase text-center">{user.email}</p>
+                            <button onClick={handleSignOut} className="text-[10px] text-rose-500 font-black uppercase tracking-widest hover:underline text-center">Sign Out</button>
+                        </div>
+                    </aside>
+
+                    {isSidebarOpen && <div onClick={() => setSidebarOpen(false)} className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-[90] lg:hidden"></div>}
+
+                    <main className="flex-1 p-4 lg:p-10 max-w-7xl mx-auto w-full overflow-y-auto">
+                        <header className="mb-8 flex justify-between items-end no-print">
+                            <div><h2 className="text-2xl lg:text-3xl font-black capitalize tracking-tight font-black">{activeTab.replace('-', ' ')}</h2><p className="text-slate-400 text-[10px] font-black uppercase tracking-widest mt-1 underline decoration-indigo-200">Financial Registry Portal</p></div>
+                            <button onClick={() => setSidebarOpen(true)} className="lg:hidden p-3 bg-white border border-slate-200 rounded-2xl shadow-sm"><Icon name="Menu" /></button>
+                        </header>
+
+                        {activeTab === 'dashboard' && (
+                            <div className="space-y-8 animate-in fade-in duration-700">
+                                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 lg:gap-6">
+                                    {[{ l: 'Vault Balance', v: metrics.vault, c: 'bg-emerald-500', i: 'Wallet' }, { l: 'Cheque Volume', v: metrics.chq, c: 'bg-indigo-500', i: 'Banknote' }, { l: 'Card Expenses', v: metrics.card, c: 'bg-rose-500', i: 'CreditCard' }, { l: 'Other Flows', v: metrics.other, c: 'bg-amber-500', i: 'ArrowRightLeft' }].map((m, i) => (
+                                        <Card key={i} className="p-5 border-l-[6px] transition-transform hover:scale-[1.02]" style={{ borderLeftColor: m.c.replace('bg-', '') }}>
+                                            <div className="flex justify-between items-start mb-3 text-slate-400 font-black text-[10px] uppercase tracking-widest"><span>{m.l}</span><Icon name={m.i} size={14} /></div>
+                                            <p className="text-xl lg:text-2xl font-black text-slate-900 truncate">{CURRENCY} {m.v.toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
+                                        </Card>
+                                    ))}
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                                    <CategoryCard title="Active Banks" catKey="banks" items={cats.banks} onAdd={addCat} onDelete={delCat} />
+                                    <CategoryCard title="Verified Requesters" catKey="requesters" items={cats.requesters} onAdd={addCat} onDelete={delCat} />
+                                    <CategoryCard title="Registry Purposes" catKey="purposes" items={cats.purposes} onAdd={addCat} onDelete={delCat} />
+                                    <CategoryCard title="Card Types" catKey="cardTypes" items={cats.cardTypes} onAdd={addCat} onDelete={delCat} />
+                                </div>
+                            </div>
+                        )}
+
+                        {activeTab === 'petty-cash' && (
+                            <div className="space-y-8 pb-20">
+                                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 no-print">
+                                    <Card className="p-6 border-emerald-100 bg-emerald-50/20 lg:col-span-1 flex flex-col justify-center shadow-sm">
+                                        <div className="flex items-center gap-2 mb-4">
+                                            <Icon name="RefreshCw" size={16} className="text-emerald-600" />
+                                            <h3 className="text-[11px] font-black text-emerald-600 uppercase tracking-widest">Cycle Reconciliation</h3>
+                                        </div>
+                                        <div className="space-y-3">
+                                            <div>
+                                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Current Vault</p>
+                                                <p className="text-xl font-black text-slate-900">{CURRENCY} {metrics.vault.toLocaleString()}</p>
+                                            </div>
+                                            <div>
+                                                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest text-rose-500">Expenses in Cycle</p>
+                                                <p className="text-sm font-black text-rose-500">{CURRENCY} {pcReconciliation.cyclePaid.toLocaleString()}</p>
+                                            </div>
+                                        </div>
+                                    </Card>
+
+                                    <Card className="p-6 lg:p-10 border-indigo-100 shadow-xl lg:col-span-2">
+                                        <form className="grid grid-cols-1 md:grid-cols-3 gap-6" onSubmit={e => { e.preventDefault(); handleSave('pettyCash', pcFormInput, setPcFormInput, getInitialPC()); }}>
+                                            <Input label="Registry Date" type="date" value={pcFormInput.date} onChange={e => setPcFormInput({...pcFormInput, date: e.target.value})} required />
+                                            <Input label="Registry Time" type="time" value={pcFormInput.time} onChange={e => setPcFormInput({...pcFormInput, time: e.target.value})} required />
+                                            <Select label="Classification" options={['Paid', 'Received']} value={pcFormInput.type} onChange={e => setPcFormInput({...pcFormInput, type: e.target.value})} icon="ArrowRightLeft" />
+                                            <Select label="Requester" options={cats.requesters} value={pcFormInput.requester} onChange={e => setPcFormInput({...pcFormInput, requester: e.target.value})} icon="User" onAddClick={() => setAddCatTarget({ key: 'requesters', label: 'Requester' })} />
+                                            <Input label="Receiver / Payee" value={pcFormInput.receiver} onChange={e => setPcFormInput({...pcFormInput, receiver: e.target.value})} icon="Target" required />
+                                            <Input label={`Amount (${CURRENCY})`} type="number" step="0.01" value={pcFormInput.amount} onChange={e => setPcFormInput({...pcFormInput, amount: e.target.value})} icon="AED" required />
+                                            <div className="md:col-span-2"><Input label="Registry Narration" value={pcFormInput.note} onChange={e => setPcFormInput({...pcFormInput, note: e.target.value})} icon="FileText" /></div>
+                                            <div className="md:col-span-1 flex items-end">
+                                                {editingId && <button type="button" onClick={() => { setEditingId(null); setPcFormInput(getInitialPC()); }} className="px-4 py-3 text-xs font-black uppercase text-rose-50 mr-2 border border-rose-100 rounded-2xl transition-colors">Cancel</button>}
+                                                <button type="submit" className={`px-10 py-4 w-full rounded-2xl font-black text-[11px] uppercase tracking-widest shadow-xl transition-all ${pcFormInput.type === 'Received' ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-indigo-600 text-white hover:bg-indigo-700'}`}>{editingId ? 'Update' : (pcFormInput.type === 'Received' ? 'Reconcile' : 'Post')}</button>
+                                            </div>
+                                        </form>
+                                    </Card>
+                                </div>
+
+                                <Card id="petty-cash-registry">
+                                    <div className="p-5 bg-slate-50 border-b flex justify-between items-center gap-4 no-print">
+                                        <div className="flex gap-2">
+                                            <button onClick={() => exportPDF('petty-cash-registry', 'PettyCash')} className="px-5 py-2.5 bg-slate-100 text-slate-600 rounded-xl font-black text-[10px] uppercase font-black tracking-widest transition-all"><Icon name="FileText" size={14} className="mr-2"/>PDF Report</button>
+                                            <button onClick={() => exportCSV(processedData.pc, 'PettyCash')} className="px-5 py-2.5 bg-emerald-50 text-emerald-600 rounded-xl font-black text-[10px] uppercase font-black tracking-widest transition-all"><Icon name="Sheet" size={14} className="mr-2"/>Excel Export</button>
+                                        </div>
+                                        <div className="flex gap-2 items-center">
+                                            <button onClick={() => resetFilters('pc')} className="px-3 py-1 bg-white border rounded-lg text-[10px] font-black text-rose-500 uppercase tracking-widest hover:bg-slate-50 transition-colors">RESET ALL</button>
+                                            <Select label="" options={['All', 'Paid', 'Received']} value={filters.pcType} onChange={e => setFilters({...filters, pcType: e.target.value})} />
+                                            <Input label="" placeholder="Search narration..." icon="Search" value={filters.pcSearch} onChange={e => setFilters({...filters, pcSearch: e.target.value})} />
+                                        </div>
+                                    </div>
+                                    <div className="p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-50/20 border-b no-print font-bold">
+                                        <Input label="From Date" type="date" value={filters.pcFrom} onChange={e => setFilters({...filters, pcFrom: e.target.value})} />
+                                        <Input label="To Date" type="date" value={filters.pcTo} onChange={e => setFilters({...filters, pcTo: e.target.value})} />
+                                        <Select label="By Requester" options={['All', ...cats.requesters]} value={filters.pcRequester} onChange={e => setFilters({...filters, pcRequester: e.target.value})} />
+                                    </div>
+                                    <div className="overflow-x-auto">
+                                        <div className="report-header-print p-8 text-center border-b-2">
+                                            <h1 className="text-2xl font-black uppercase text-indigo-700">Petty Cash Registry Statement</h1>
+                                            <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-1">
+                                                Registry Period: {filters.pcFrom ? formatDateDisplay(filters.pcFrom) : 'Beginning'} to {filters.pcTo ? formatDateDisplay(filters.pcTo) : 'Present'}
+                                            </p>
+                                        </div>
+                                        <table className="w-full text-left min-w-[1000px]">
+                                            <thead className="bg-slate-50 text-[10px] font-black uppercase text-slate-500 border-b">
+                                                <tr><th className="px-6 py-5">Date & Time</th><th className="px-6 py-5">Narration / Requester</th><th className="px-6 py-5">Source/Payee</th><th className="px-6 py-5 text-right">Debit (-)</th><th className="px-6 py-5 text-right">Credit (+)</th><th className="px-6 py-5 text-right bg-slate-100/50 font-black">Remaining Balance</th><th className="px-6 py-5 text-center no-print">Manage</th></tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {processedData.pc.map(i => (
+                                                    <tr key={i.id} className={`hover:bg-slate-50 transition-colors font-bold ${i.type === 'Received' ? 'bg-emerald-50/20' : (i.requester === 'SYSTEM RECONCILIATION' ? 'bg-slate-50/50 italic opacity-60' : '')}`}>
+                                                        <td className="px-6 py-5 text-xs text-slate-400"><div>{formatDateDisplay(i.date)}</div><div className="text-[9px] font-mono text-indigo-400 mt-0.5">{i.time || '--:--'}</div></td>
+                                                        <td className="px-6 py-5 text-[13px] font-black text-slate-800 uppercase">
+                                                            <div>{i.requester}</div>
+                                                            {i.note && <div className="text-[9px] font-medium normal-case text-slate-400 mt-1 italic">{i.note}</div>}
+                                                            {i.reconciliation && (
+                                                                <div className="mt-2 flex flex-col gap-1 animate-in fade-in slide-in-from-left-2 p-2 bg-white/50 rounded-xl border border-indigo-100">
+                                                                    <div className="flex justify-between items-center text-[8px] uppercase font-black">
+                                                                        <span className="text-slate-400">Previous Cycle Balance:</span>
+                                                                        <span className="text-indigo-600">{i.reconciliation.carryOver.toLocaleString()}</span>
+                                                                    </div>
+                                                                    <div className="flex justify-between items-center text-[8px] uppercase font-black">
+                                                                        <span className="text-slate-400">Fresh Cash Received:</span>
+                                                                        <span className="text-emerald-600">{i.reconciliation.newCash.toLocaleString()}</span>
+                                                                    </div>
+                                                                    <div className="h-px bg-indigo-100 my-0.5"></div>
+                                                                    <div className="flex justify-between items-center text-[8px] uppercase font-black">
+                                                                        <span className="text-indigo-900 font-black">Total Starting Balance:</span>
+                                                                        <span className="text-indigo-900">{(i.reconciliation.newCash + i.reconciliation.carryOver).toLocaleString()}</span>
+                                                                    </div>
+                                                                </div>
+                                                            )}
+                                                        </td>
+                                                        <td className="px-6 py-5 text-xs text-slate-500 uppercase">{i.receiver}</td>
+                                                        <td className="px-6 py-5 text-right font-black text-[13px] text-rose-500">{i.type === 'Paid' ? Number(i.amount).toLocaleString(undefined, {minimumFractionDigits: 2}) : '-'}</td>
+                                                        <td className="px-6 py-5 text-right font-black text-[13px] text-emerald-500">{i.type === 'Received' ? Number(i.amount).toLocaleString(undefined, {minimumFractionDigits: 2}) : '-'}</td>
+                                                        <td className={`px-6 py-5 text-right font-black text-[13px] bg-slate-50/30 ${i.runningBalance < 0 ? 'text-rose-600' : 'text-indigo-600'}`}>{i.runningBalance.toLocaleString(undefined, {minimumFractionDigits: 2})}</td>
+                                                        <td className="px-6 py-5 text-center no-print">
+                                                            <div className="flex justify-center gap-1">
+                                                                <button onClick={() => { setEditingId(i.id); setPcFormInput(i); window.scrollTo({top:0, behavior:'smooth'}); }} className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors"><Icon name="Edit3" size={14}/></button>
+                                                                <button onClick={() => setDeleteTarget({ col: 'pc', id: i.id })} className="p-2 text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"><Icon name="Trash2" size={14}/></button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </Card>
+                            </div>
+                        )}
+
+                        {['cheques', 'card-tx', 'other-tx'].includes(activeTab) && (
+                            <div className="space-y-8 pb-20">
+                                <Card className="p-6 lg:p-10 shadow-xl border-indigo-100">
+                                    <form className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6" onSubmit={e => { e.preventDefault(); handleSave(activeTab === 'cheques' ? 'cheques' : (activeTab === 'card-tx' ? 'cardLedger' : 'otherTx'), activeTab === 'cheques' ? chqFormInput : (activeTab === 'card-tx' ? cardFormInput : otFormInput), activeTab === 'cheques' ? setChqFormInput : (activeTab === 'card-tx' ? setCardFormInput : setOtFormInput), activeTab === 'cheques' ? getInitialChq() : (activeTab === 'card-tx' ? getInitialCard() : getInitialOt())); }}>
+                                        <Input label="Date" type="date" value={activeTab === 'cheques' ? chqFormInput.date : (activeTab === 'card-tx' ? cardFormInput.date : otFormInput.date)} onChange={e => { const v = e.target.value; if(activeTab === 'cheques') setChqFormInput({...chqFormInput, date: v}); else if(activeTab === 'card-tx') setCardFormInput({...cardFormInput, date: v}); else setOtFormInput({...otFormInput, date: v}); }} required />
+                                        <Input label="Time" type="time" value={activeTab === 'cheques' ? chqFormInput.time : (activeTab === 'card-tx' ? cardFormInput.time : otFormInput.time)} onChange={e => { const v = e.target.value; if(activeTab === 'cheques') setChqFormInput({...chqFormInput, time: v}); else if(activeTab === 'card-tx') setCardFormInput({...cardFormInput, time: v}); else setOtFormInput({...otFormInput, time: v}); }} required />
+                                        <Select label="Issuing Bank" options={cats.banks} value={activeTab === 'cheques' ? chqFormInput.bank : (activeTab === 'card-tx' ? cardFormInput.bank : otFormInput.bank)} onChange={e => { const v = e.target.value; if(activeTab === 'cheques') setChqFormInput({...chqFormInput, bank: v}); else if(activeTab === 'card-tx') setCardFormInput({...cardFormInput, bank: v}); else setOtFormInput({...otFormInput, bank: v}); }} onAddClick={() => setAddCatTarget({ key: 'banks', label: 'Bank' })} />
+                                        <Input label={`Amount`} type="number" step="0.01" value={activeTab === 'cheques' ? chqFormInput.amount : (activeTab === 'card-tx' ? cardFormInput.amount : otFormInput.amount)} onChange={e => { const v = e.target.value; if(activeTab === 'cheques') setChqFormInput({...chqFormInput, amount: v}); else if(activeTab === 'card-tx') setCardFormInput({...cardFormInput, amount: v}); else setOtFormInput({...otFormInput, amount: v}); }} required />
+                                        {activeTab === 'cheques' && <Input label="Instrument No" value={chqFormInput.chqNo} onChange={e => setChqFormInput({...chqFormInput, chqNo: e.target.value})} required />}
+                                        {activeTab === 'card-tx' && <Select label="Type" options={cats.cardTypes} value={cardFormInput.type} onChange={e => setCardFormInput({...cardFormInput, type: e.target.value})} onAddClick={() => setAddCatTarget({ key: 'cardTypes', label: 'Type' })} />}
+                                        {activeTab === 'other-tx' && <Select label="Type" options={cats.otherTypes} value={otFormInput.type} onChange={e => setOtFormInput({...otFormInput, type: e.target.value})} onAddClick={() => setAddCatTarget({ key: 'otherTypes', label: 'Flow' })} />}
+                                        <div className="lg:col-span-1 flex items-end">
+                                            {editingId && <button type="button" onClick={() => setEditingId(null)} className="px-4 py-3 text-xs font-black uppercase text-rose-50 mr-2 border border-rose-100 rounded-2xl transition-colors">Cancel</button>}
+                                            <button type="submit" className="bg-indigo-600 hover:bg-indigo-700 text-white py-4 rounded-2xl font-black text-xs shadow-xl transition-all w-full">{editingId ? 'Update' : 'Record'}</button>
+                                        </div>
+                                        <div className="md:col-span-3">
+                                            <Input label="Narration / Reference" value={activeTab === 'cheques' ? chqFormInput.beneficiary : (activeTab === 'card-tx' ? cardFormInput.description : otFormInput.description)} onChange={e => { const v = e.target.value; if(activeTab === 'cheques') setChqFormInput({...chqFormInput, beneficiary: v}); else if(activeTab === 'card-tx') setCardFormInput({...cardFormInput, description: v}); else setOtFormInput({...otFormInput, description: v}); }} icon="FileText" required />
+                                        </div>
+                                    </form>
+                                </Card>
+                                <Card id={activeTab + '-report'}>
+                                    <div className="p-5 bg-slate-50 border-b flex justify-between items-center gap-4 no-print">
+                                        <div className="flex gap-2">
+                                            <button onClick={() => exportPDF(activeTab + '-report', activeTab.toUpperCase())} className="px-5 py-2.5 bg-slate-100 text-slate-600 rounded-xl font-black text-[10px] flex items-center gap-2 hover:bg-slate-200 transition-colors uppercase"><Icon name="FileText" size={14} className="mr-2"/>PDF Report</button>
+                                            <button onClick={() => exportCSV(processedData[activeTab === 'cheques' ? 'chq' : (activeTab === 'card-tx' ? 'card' : 'ot')], activeTab.toUpperCase())} className="px-5 py-2.5 bg-emerald-50 text-emerald-600 rounded-xl font-black text-[10px] uppercase font-black transition-all hover:bg-emerald-100"><Icon name="Sheet" size={14} className="mr-2"/>Excel Export</button>
+                                        </div>
+                                        <div className="flex gap-2 items-center">
+                                            <button onClick={() => resetFilters(activeTab === 'cheques' ? 'chq' : (activeTab === 'card-tx' ? 'card' : 'ot'))} className="px-3 py-1 bg-white border rounded-lg text-[10px] font-black text-rose-500 uppercase tracking-widest transition-colors hover:bg-slate-50">RESET</button>
+                                            <Input label="" placeholder="Search..." icon="Search" value={filters[activeTab === 'cheques' ? 'chqSearch' : (activeTab === 'card-tx' ? 'cardSearch' : 'otSearch')]} onChange={e => { const v = e.target.value; const key = activeTab === 'cheques' ? 'chqSearch' : (activeTab === 'card-tx' ? 'cardSearch' : 'otSearch'); setFilters({...filters, [key]: v}); }} />
+                                        </div>
+                                    </div>
+                                    <div className="p-5 grid grid-cols-1 sm:grid-cols-4 gap-4 bg-slate-50/20 border-b no-print font-bold">
+                                        <Input label="Period From" type="date" value={filters[activeTab === 'cheques' ? 'chqFrom' : (activeTab === 'card-tx' ? 'cardFrom' : 'otFrom')]} onChange={e => { const v = e.target.value; const key = activeTab === 'cheques' ? 'chqFrom' : (activeTab === 'card-tx' ? 'cardFrom' : 'otFrom'); setFilters({...filters, [key]: v}); }} />
+                                        <Input label="Period To" type="date" value={filters[activeTab === 'cheques' ? 'chqTo' : (activeTab === 'card-tx' ? 'cardTo' : 'otTo')]} onChange={e => { const v = e.target.value; const key = activeTab === 'cheques' ? 'chqTo' : (activeTab === 'card-tx' ? 'cardTo' : 'otTo'); setFilters({...filters, [key]: v}); }} />
+                                        <Select label="Account" options={['All Banks', ...cats.banks]} value={filters[activeTab === 'cheques' ? 'chqBank' : (activeTab === 'card-tx' ? 'cardBank' : 'otBank')]} onChange={e => { const v = e.target.value; const key = activeTab === 'cheques' ? 'chqBank' : (activeTab === 'card-tx' ? 'cardBank' : 'otBank'); setFilters({...filters, [key]: v}); }} />
+                                    </div>
+                                    <div className="overflow-x-auto">
+                                        <div className="report-header-print p-8 text-center border-b-2">
+                                            <h1 className="text-2xl font-black uppercase text-indigo-700">{activeTab.replace('-', ' ')} Summary Statement</h1>
+                                            <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-1">
+                                                Registry Interval: {filters[activeTab === 'cheques' ? 'chqFrom' : (activeTab === 'card-tx' ? 'cardFrom' : 'otFrom')] || 'Beginning'} to {filters[activeTab === 'cheques' ? 'chqTo' : (activeTab === 'card-tx' ? 'cardTo' : 'otTo')] || 'Present'}
+                                            </p>
+                                        </div>
+                                        <table className="w-full text-left min-w-[1000px]">
+                                            <thead className="bg-slate-50 text-[10px] font-black uppercase text-slate-500 border-b">
+                                                <tr><th className="px-6 py-5">Date & Time</th><th className="px-6 py-5">Account</th><th className="px-6 py-5">Narration / Classification</th><th className="px-6 py-5 text-right">Amount</th><th className="px-6 py-5 text-center no-print">Manage</th></tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                                {(activeTab === 'cheques' ? processedData.chq : (activeTab === 'card-tx' ? processedData.card : processedData.ot)).map(i => (
+                                                    <tr key={i.id} className="hover:bg-slate-50 transition-colors font-bold">
+                                                        <td className="px-6 py-5 text-xs text-slate-400"><div>{formatDateDisplay(i.date)}</div><div className="text-[9px] font-mono text-indigo-400">{i.time || '--:--'}</div></td>
+                                                        <td className="px-6 py-5 text-[13px] uppercase font-black">{i.bank} {i.chqNo && <span className="text-[10px] text-indigo-400 ml-2">#{i.chqNo}</span>}</td>
+                                                        <td className="px-6 py-5 text-xs text-slate-500 uppercase">
+                                                            <div className="font-black text-slate-700">{i.type}</div>
+                                                            <div className="mt-0.5 text-slate-400 italic normal-case font-medium truncate max-w-[300px]">{activeTab === 'cheques' ? i.beneficiary : (activeTab === 'card-tx' ? i.description : (i.description || i.beneficiary))}</div>
+                                                        </td>
+                                                        <td className="px-6 py-5 text-right font-black text-[13px] text-slate-900">{CURRENCY} {Number(i.amount).toLocaleString()}</td>
+                                                        <td className="px-6 py-5 text-center no-print">
+                                                            <div className="flex justify-center gap-1">
+                                                                <button onClick={() => { setEditingId(i.id); if(activeTab === 'cheques') setChqFormInput(i); else if(activeTab === 'card-tx') setCardFormInput(i); else setOtFormInput(i); window.scrollTo({top:0, behavior:'smooth'}); }} className="p-2 text-indigo-600 hover:bg-indigo-50 rounded-xl transition-colors"><Icon name="Edit3" size={14}/></button>
+                                                                <button onClick={() => setDeleteTarget({ col: activeTab === 'cheques' ? 'chq' : (activeTab === 'card-tx' ? 'cardLedger' : 'ot'), id: i.id })} className="p-2 text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"><Icon name="Trash2" size={14}/></button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </Card>
+                            </div>
+                        )}
+                    </main>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
